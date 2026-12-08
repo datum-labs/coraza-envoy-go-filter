@@ -2,7 +2,7 @@ module coraza-waf/tools
 
 go 1.26.8
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 tool golang.org/x/vuln/cmd/govulncheck
 
