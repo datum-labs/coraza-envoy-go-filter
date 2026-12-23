@@ -30,6 +30,11 @@ const HOSTPOSTSEPARATOR string = ":"
 const maxMatchedValueSize = 250
 
 const (
+	requestIDHeaderName = "x-request-id"
+	unknownRequestID    = "<unknown>"
+)
+
+const (
 	wafOutcomeProcessing = "processing"
 	wafOutcomeAllowed    = "allowed"
 	wafOutcomeBlocked    = "blocked"
@@ -77,17 +82,17 @@ type Filter struct {
 
 func (f *Filter) DecodeHeaders(headerMap api.RequestHeaderMap, endStream bool) api.StatusType {
 	logger := logging.GetLogger().With("action", "DecodeHeaders")
-	requestId, exist := headerMap.Get("x-request-id")
+	requestId, exist := headerMap.Get(requestIDHeaderName)
 	if !exist {
 		logger.Debug("x-request-id header missing")
-		requestId = "<unknown>"
+		requestId = unknownRequestID
 	}
 	f.requestId = requestId
 	logger = logger.With("request-id", requestId)
 	f.connection = connectionStateHttp
 	host := headerMap.Host()
 	if len(host) == 0 {
-		f.Callbacks.DecoderFilterCallbacks().SendLocalReply(http.StatusForbidden, "", map[string][]string{}, 0, "")
+		f.sendRequestLocalReply(http.StatusForbidden, "")
 		return api.LocalReply
 	}
 
@@ -215,7 +220,7 @@ func (f *Filter) DecodeHeaders(headerMap api.RequestHeaderMap, endStream bool) a
 func (f *Filter) DecodeData(buffer api.BufferInstance, endStream bool) api.StatusType {
 	logger := logging.GetLogger().With("action", "DecodeData").With("request-id", f.requestId)
 	if f.wasInterrupted {
-		f.Callbacks.DecoderFilterCallbacks().SendLocalReply(http.StatusForbidden, "", map[string][]string{}, 0, "interruption-already-handled")
+		f.sendRequestLocalReply(http.StatusForbidden, "interruption-already-handled")
 		return api.LocalReply
 	}
 	if f.tx.IsRuleEngineOff() {
@@ -238,7 +243,7 @@ func (f *Filter) DecodeData(buffer api.BufferInstance, endStream bool) api.Statu
 		if err != nil {
 			logger.Error("Failed to write request body", "error", err)
 			/* processing error, block the request to prevent further processing */
-			f.Callbacks.DecoderFilterCallbacks().SendLocalReply(http.StatusInternalServerError, "", map[string][]string{}, 0, "")
+			f.sendRequestLocalReply(http.StatusInternalServerError, "")
 			return api.LocalReply
 		}
 		/* WriteRequestBody triggers ProcessRequestBody if the bodylimit (SecRequestBodyLimit) is reached.
@@ -415,7 +420,7 @@ func (f *Filter) OnDestroy(reason api.DestroyReason) {
 }
 
 func (f *Filter) initializeTx(logger logging.Logger, headerMap api.RequestHeaderMap, host string) error {
-	xReqId, exist := headerMap.Get("x-request-id")
+	xReqId, exist := headerMap.Get(requestIDHeaderName)
 	if !exist {
 		logger.Error("Error getting x-request-id header")
 		xReqId = ""
@@ -431,7 +436,7 @@ func (f *Filter) initializeTx(logger logging.Logger, headerMap api.RequestHeader
 
 	directive, ok := f.Config.Directives[directiveName]
 	if !ok {
-		f.Callbacks.DecoderFilterCallbacks().SendLocalReply(http.StatusForbidden, "", map[string][]string{}, 0, "")
+		f.sendRequestLocalReply(http.StatusForbidden, "")
 		return fmt.Errorf("directive %s not found", directiveName)
 	}
 
@@ -444,7 +449,7 @@ func (f *Filter) initializeTx(logger logging.Logger, headerMap api.RequestHeader
 		return coraza.NewWAF(wafConfig)
 	})
 	if err != nil {
-		f.Callbacks.DecoderFilterCallbacks().SendLocalReply(http.StatusInternalServerError, "", map[string][]string{}, 0, "")
+		f.sendRequestLocalReply(http.StatusInternalServerError, "")
 		return fmt.Errorf("failed to get WAF instance: %w", err)
 	}
 
@@ -463,7 +468,7 @@ func (f *Filter) initializeTx(logger logging.Logger, headerMap api.RequestHeader
 	if strings.Contains(host, HOSTPOSTSEPARATOR) {
 		server, _, err = f.splitHostPort(host)
 		if err != nil {
-			f.Callbacks.DecoderFilterCallbacks().SendLocalReply(http.StatusForbidden, "", map[string][]string{}, 0, "")
+			f.sendRequestLocalReply(http.StatusForbidden, "")
 			return fmt.Errorf("failed to parse server name from Host: %s", err)
 		}
 	}
@@ -476,7 +481,7 @@ func (f *Filter) initializeTx(logger logging.Logger, headerMap api.RequestHeader
 func (f *Filter) validateRequestBody(logger logging.Logger) error {
 	interruption, err := f.tx.ProcessRequestBody()
 	if err != nil {
-		f.Callbacks.DecoderFilterCallbacks().SendLocalReply(http.StatusInternalServerError, "", map[string][]string{}, 0, "")
+		f.sendRequestLocalReply(http.StatusInternalServerError, "")
 		return errors.New("failed to process request body")
 	}
 	if interruption != nil {
@@ -535,7 +540,7 @@ func (f *Filter) handleInterruption(logger logging.Logger, phase phase, interrup
 
 	switch phase {
 	case PhaseRequestHeader, PhaseRequestBody:
-		f.Callbacks.DecoderFilterCallbacks().SendLocalReply(interruption.Status, "", map[string][]string{}, 0, "")
+		f.sendRequestLocalReply(interruption.Status, "")
 	case PhaseResponseHeader, PhaseResponseBody:
 		f.sendResponseLocalReply(interruption.Status, responseBlockedReplyBody)
 	}
@@ -581,11 +586,24 @@ func matchedRuleEventAttrs(mr types.MatchedRule, emitValue bool) []attribute.Key
 	return attrs
 }
 
+func (f *Filter) requestIDHeader() map[string][]string {
+	if f.requestId == "" || f.requestId == unknownRequestID {
+		return map[string][]string{}
+	}
+	return map[string][]string{requestIDHeaderName: {f.requestId}}
+}
+
+func (f *Filter) sendRequestLocalReply(status int, details string) {
+	f.Callbacks.DecoderFilterCallbacks().SendLocalReply(status, "", f.requestIDHeader(), 0, details)
+}
+
 func (f *Filter) sendResponseLocalReply(status int, body string) {
+	headers := f.requestIDHeader()
+	headers["Content-Type"] = []string{"text/plain; charset=utf-8"}
 	f.Callbacks.EncoderFilterCallbacks().SendLocalReply(
 		status,
 		body,
-		map[string][]string{"Content-Type": {"text/plain; charset=utf-8"}},
+		headers,
 		0,
 		"",
 	)
@@ -594,12 +612,12 @@ func (f *Filter) sendResponseLocalReply(status int, body string) {
 func (f *Filter) splitHostPort(hostPortCombination string) (string, int, error) {
 	ip, portString, err := net.SplitHostPort(hostPortCombination)
 	if err != nil {
-		f.Callbacks.DecoderFilterCallbacks().SendLocalReply(http.StatusBadRequest, "", map[string][]string{}, 0, "")
+		f.sendRequestLocalReply(http.StatusBadRequest, "")
 		return "", 0, fmt.Errorf("address formatting err: %s", err)
 	}
 	port, err := strconv.Atoi(portString)
 	if err != nil {
-		f.Callbacks.DecoderFilterCallbacks().SendLocalReply(http.StatusBadRequest, "", map[string][]string{}, 0, "")
+		f.sendRequestLocalReply(http.StatusBadRequest, "")
 		return "", 0, fmt.Errorf("port formatting err: %s", err)
 	}
 
