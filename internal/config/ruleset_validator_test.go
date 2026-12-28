@@ -110,6 +110,9 @@ func TestValidatorStaysBounded(t *testing.T) {
 			t.Fatalf("remembers %d rule sets, limit is %d", len(v.passed), maxValidatedRuleSets)
 		}
 	}
+	if len(v.passed) != maxValidatedRuleSets {
+		t.Fatalf("remembers %d rule sets after eviction, want %d", len(v.passed), maxValidatedRuleSets)
+	}
 }
 
 func TestCompileRuleSetReportsDiskReads(t *testing.T) {
@@ -130,6 +133,7 @@ func TestCompileRuleSetReportsDiskReads(t *testing.T) {
 		"legacy aliases":    {"Include @crs-setup-conf\nInclude @recommended-conf\nInclude @owasp_crs/*.conf", false},
 		"included file":     {"Include " + rules, true},
 		"included glob":     {"Include " + filepath.Join(dir, "*.conf"), true},
+		"empty glob":        {"Include " + filepath.Join(dir, "none-*.conf"), true},
 		"operator data":     {`SecRule ARGS "@pmFromFile ` + words + `" "id:1,phase:1,deny"`, true},
 		"no files involved": {"SecRuleEngine On", false},
 	} {
