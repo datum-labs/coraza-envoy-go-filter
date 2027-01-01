@@ -10,13 +10,11 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
 	"regexp"
 	"strconv"
 	"strings"
 
 	xds "github.com/cncf/xds/go/xds/type/v3"
-	"github.com/corazawaf/coraza/v3"
 	ctypes "github.com/corazawaf/coraza/v3/types"
 	"github.com/envoyproxy/envoy/contrib/golang/common/go/api"
 	"github.com/google/uuid"
@@ -72,6 +70,9 @@ type HostDirectiveMap map[string]string
 // WafCache is the global WAF instance cache shared across all configurations.
 var WafCache = NewWafCacheStore()
 
+// ruleSets validates the rule sets of every configuration Envoy delivers.
+var ruleSets = newRuleSetValidator(compileRuleSet)
+
 var filePathPrefix = regexp.MustCompile(".*/")
 var maxMessageSize = 250
 var logFormat = logging.FormatText
@@ -105,29 +106,17 @@ func (p Parser) Parse(any *anypb.Any, callbacks api.ConfigCallbackHandler) (any,
 		}
 		config.Directives = wafDirectives
 
-		// Compute SHA-256 hashes of directive strings for cache keys.
-		// WAF instances are built lazily on first request via the cache.
+		// Hash each directive set for use as a cache key, and validate it so a
+		// malformed set fails here. WAF instances are built lazily on first
+		// request via the cache.
 		config.WafInstanceRefs = make(map[string]string, len(config.Directives))
 		for wafName, wafRules := range config.Directives {
 			directivesStr := strings.Join(wafRules.SimpleDirectives, "\n")
-			directivesHash := sha256.Sum256([]byte(directivesStr))
-			config.WafInstanceRefs[wafName] = fmt.Sprintf("%x", directivesHash)
-		}
-
-		// Compile each directive set to validate it, then release the instance
-		// at once. The request path builds its own through WafCache, so keeping
-		// these was retention with no reader. Closing is what returns coraza's
-		// memoized patterns; the public coraza.WAF exposes no Close, so it is
-		// reached through io.Closer.
-		for wafName, wafRules := range config.Directives {
-			wafConfig := coraza.NewWAFConfig().WithErrorCallback(ErrorCallback).WithRootFS(Root).WithDirectives(strings.Join(wafRules.SimpleDirectives, "\n"))
-			waf, err := coraza.NewWAF(wafConfig)
-			if err != nil {
+			directivesHash := fmt.Sprintf("%x", sha256.Sum256([]byte(directivesStr)))
+			if err := ruleSets.Validate(directivesHash, directivesStr); err != nil {
 				return nil, fmt.Errorf("%s mapping waf init error:%s", wafName, err.Error())
 			}
-			if closer, ok := waf.(io.Closer); ok {
-				_ = closer.Close()
-			}
+			config.WafInstanceRefs[wafName] = directivesHash
 		}
 	} else {
 		return nil, errors.New("directives does not exist")

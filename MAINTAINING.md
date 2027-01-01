@@ -12,6 +12,9 @@ in production.
 - Per-host config overrides, a WAF instance cache, CEL metadata extraction, and
   OpenTelemetry tracing/metrics (`internal/config/{cache,cache_metrics,metadata_extractor}.go`,
   `internal/telemetry/`, and the cache/span wiring in `internal/filter/filter.go`).
+- Rule set validation that compiles an unchanged set once and releases it
+  (`internal/config/ruleset_validator.go`, called from `Parse` in
+  `internal/config/config.go`).
 - The multi-arch payload `Dockerfile` (busybox base, `.so`-only image) consumed
   by the edge init-container, plus `Dockerfile.dev` for the test harness.
 - The response-body-phase block-delivery behaviour in `EncodeData`
