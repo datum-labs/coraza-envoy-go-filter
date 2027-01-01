@@ -5,7 +5,7 @@ go 1.26.8
 toolchain go1.27.5
 
 require (
-	github.com/cncf/xds/go v0.0.0-20261218164300-4d933fe32d2f
+	github.com/cncf/xds/go v0.0.0-20261229163640-f084f7676d01
 	github.com/corazawaf/coraza-wasilibs v0.2.0
 	github.com/corazawaf/coraza/v3 v3.8.2
 	github.com/envoyproxy/envoy v1.39.6
